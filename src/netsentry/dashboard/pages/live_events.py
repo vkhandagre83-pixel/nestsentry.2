@@ -27,7 +27,10 @@ with components.panel("Filters", "narrow the stream before you read it"):
     protocol = top[0].selectbox("App protocol", ["any", "dns", "http", "tls", "ssh", "smb", "rdp"], index=0)
     src_filter = top[1].text_input("Source IP contains", "")
     limit = top[2].number_input("Rows", min_value=20, max_value=1000, value=200, step=20)
-    auto = top[3].checkbox("Auto refresh", value=False)
+    # Default on: the page is called "Live events", so it must update itself.
+    auto = top[3].checkbox("Auto refresh", value=True)
+    if not auto:
+        st.caption("Auto refresh is off - press R or the refresh button to reload.")
 
 payload = api_client.flows(
     limit=int(limit),
@@ -68,5 +71,5 @@ if components.api_guard(payload):
             )
 
 if auto:
-    time.sleep(5)
+    time.sleep(3)
     st.rerun()

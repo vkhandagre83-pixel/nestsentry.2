@@ -163,6 +163,7 @@ class CaptureSettings:
     flow_idle_timeout_seconds: int = 30
     flow_max_duration_seconds: int = 300
     max_flows_in_memory: int = 50000
+    max_capture_retries: int = 5
     replay_speed: float = 0.0
     replay_loop: bool = False
     replay_retime: bool = True
@@ -281,6 +282,7 @@ def load_settings() -> Settings:
             flow_idle_timeout_seconds=int(cap.get("flow_idle_timeout_seconds", 30)),
             flow_max_duration_seconds=int(cap.get("flow_max_duration_seconds", 300)),
             max_flows_in_memory=int(cap.get("max_flows_in_memory", 50000)),
+            max_capture_retries=int(cap.get("max_capture_retries", 5)),
             replay_speed=float(replay.get("speed", 0.0)),
             replay_loop=bool(replay.get("loop", False)),
             replay_retime=bool(replay.get("retime", True)),

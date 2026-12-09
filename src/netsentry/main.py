@@ -18,6 +18,7 @@ import os
 from collections import OrderedDict
 import platform
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -28,7 +29,7 @@ from .capture.capture_health import CaptureHealth
 from .capture.flow_aggregator import FlowAggregator
 from .capture.packet_parser import PacketParser
 from .capture.queue_manager import BoundedQueue
-from .capture.sniffer import Sniffer, list_interfaces, resolve_interface
+from .capture.sniffer import Sniffer, list_interfaces, npcap_admin_only, resolve_interface
 from .correlation.event_normalizer import Observation, normalize_packet
 from .correlation.sequence_builder import SequenceBuilder, event_label
 from .database import configure, init_db
@@ -606,20 +607,43 @@ def run_doctor(settings: Settings | None = None) -> int:
             is_admin = False
     else:
         is_admin = os.geteuid() == 0 if hasattr(os, "geteuid") else False
-    checks.append(
-        _check(
-            True,
-            "Administrator rights",
-            "yes (full socket/prevention visibility)" if is_admin
-            else "no - capture works, but process correlation and prevention stay limited",
-        )
-    )
+    admin_only = npcap_admin_only() if platform.system() == "Windows" else None
+    capture_blocked = bool(admin_only) and not is_admin
+
+    if is_admin:
+        admin_detail = "yes (full socket/prevention visibility)"
+    elif capture_blocked:
+        admin_detail = "no - Npcap AdminOnly=1; 'run' asks Windows for Administrator rights"
+    else:
+        admin_detail = "no - capture works, but process correlation and prevention stay limited"
+    checks.append(_check(True, "Administrator rights", admin_detail))
+
+    if platform.system() == "Windows":
+        if admin_only is None:
+            npcap_detail = "unknown (registry key not readable)"
+        elif admin_only:
+            npcap_detail = (
+                "AdminOnly=1 - elevated shell required to capture"
+                if not is_admin
+                else "AdminOnly=1 (this shell is elevated - capture allowed)"
+            )
+        else:
+            npcap_detail = "AdminOnly=0 - any user can capture"
+        checks.append(_check(not capture_blocked, "Npcap access mode", npcap_detail))
 
     try:
         interfaces = list_interfaces()
         selected = resolve_interface(settings.capture)
         listing = "; ".join(iface.label() for iface in interfaces if iface.ips) or "no interface with an IP"
         checks.append(_check(selected is not None, "Capture interface", f"selected={selected.label() if selected else 'NONE'} | available: {listing}"))
+        if selected is not None and selected.is_loopback and capture_blocked:
+            checks.append(
+                _check(
+                    False,
+                    "Capture adapter visible",
+                    "only loopback - the real adapter is hidden until the shell is elevated",
+                )
+            )
     except Exception as exc:
         checks.append(_check(False, "Capture interface", f"error: {exc}"))
 
@@ -653,7 +677,7 @@ def run_doctor(settings: Settings | None = None) -> int:
     except Exception as exc:
         checks.append(_check(False, "API port", str(exc)))
 
-    warnings = [c for c in checks if "prevention limited" in c[2]]
+    warnings = [c for c in checks if "prevention limited" in c[2] or capture_blocked]
     width = max(len(c[1]) for c in checks) + 2
 
     print("\n" + "=" * 78)
@@ -666,8 +690,11 @@ def run_doctor(settings: Settings | None = None) -> int:
     failed = [c for c in checks if not c[0]]
     print(f" {len(checks) - len(failed)}/{len(checks)} checks pass")
     if warnings:
-        print(" Note: live capture + detection work without admin rights, but firewall")
-        print("       actions (Phase 3) and some socket attribution stay limited.")
+        print(" Note: without Administrator rights the Npcap driver (AdminOnly=1) hides")
+        print("       every real adapter, so live capture stays idle. Replay, evaluate,")
+        print("       the API and the dashboard work normally.")
+        print("       Fix: run 'python run_netsentry.py run' - it now asks Windows for")
+        print("       Administrator rights itself, so capture starts after one approval.")
     print("=" * 78 + "\n")
     return 0 if not failed else 1
 
@@ -675,6 +702,42 @@ def run_doctor(settings: Settings | None = None) -> int:
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
+def is_admin() -> bool:
+    """True when this process can open Npcap adapters."""
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    return bool(getattr(os, "geteuid", lambda: 1)() == 0)
+
+
+def relaunch_elevated(argv: list[str]) -> bool:
+    """Start this same command again through the Windows UAC prompt.
+
+    Npcap is often installed with AdminOnly=1. It then hides every real adapter
+    from a normal user, so live capture cannot open a device. Asking the OS for
+    Administrator rights here keeps the driver secure (no registry change) and
+    lets `run` capture on a normal double-click.
+    """
+    if platform.system() != "Windows":
+        return False
+    try:
+        import ctypes
+
+        script = Path(sys.argv[0]).resolve()
+        params = subprocess.list2cmdline([str(script), *argv])
+        rc = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable, params, str(script.parent), 1
+        )
+        return int(rc) > 32
+    except Exception as exc:  # pragma: no cover - platform specific
+        log.error("Elevation failed: %s", exc)
+        return False
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="netsentry",
@@ -694,6 +757,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="start capture + detection + API")
     run.add_argument("--no-api", action="store_true", help="disable the API")
+    run.add_argument(
+        "--no-elevate",
+        action="store_true",
+        help="do not ask Windows for Administrator rights (no live capture)",
+    )
 
     evaluate = sub.add_parser(
         "evaluate",
@@ -747,6 +815,8 @@ def main(argv: list[str] | None = None) -> int:
         for iface in list_interfaces():
             marker = "->" if selected and iface.name == selected.name else "  "
             print(f" {marker} {iface.label():<45} {iface.description}")
+            if iface.device() != iface.name:
+                print(f"    {'':<45} device={iface.device()}")
         print(f"\nSelected: {selected.label() if selected else 'NONE'}")
         print("Tip: set ip_hint or interface in config/capture.yaml.\n")
         return 0
@@ -784,6 +854,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # default: run
+    if (
+        command == "run"
+        and platform.system() == "Windows"
+        and not getattr(args, "no_elevate", False)
+        and not is_admin()
+        and npcap_admin_only()
+    ):
+        print(
+            "Npcap is set to AdminOnly=1, so live capture needs Administrator rights.\n"
+            "Windows will ask for approval and restart NetSentry elevated."
+        )
+        if relaunch_elevated(list(sys.argv[1:] if argv is None else argv)):
+            return 0
+        print(
+            "Elevation was refused, so NetSentry continues without live capture.\n"
+            "The API and dashboard still work. Use --no-elevate to skip this prompt."
+        )
+
     if getattr(args, "no_api", False):
         settings.api.enable = False
     runtime = NetSentryRuntime(settings)

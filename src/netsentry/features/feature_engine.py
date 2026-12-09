@@ -20,6 +20,12 @@ from .process_features import compute_process_features
 
 ENTITY_TYPES = ("source_ip", "destination_ip", "process")
 
+# Packets can carry a timestamp slightly ahead of the wall clock (capture jitter).
+# Anything further in the future is a clock jump, not part of the window: without
+# this bound a backwards clock correction kept minutes of traffic "inside" a 10s
+# window and produced flood / scan false positives.
+FUTURE_SLACK_SECONDS = 1.0
+
 
 class FeatureEngine:
     def __init__(
@@ -74,7 +80,8 @@ class FeatureEngine:
             queue = self._store.get((entity_type, entity_key))
             if not queue:
                 return FeatureSnapshot(entity_type, entity_key, window_seconds, {}, 0, reference)
-            observations = [o for o in queue if o.ts >= cutoff]
+            upper = reference + FUTURE_SLACK_SECONDS
+            observations = [o for o in queue if cutoff <= o.ts <= upper]
 
         features: dict[str, float] = {}
         if entity_type in ("source_ip", "destination_ip"):
@@ -131,10 +138,12 @@ class FeatureEngine:
     def observations(
         self, entity_type: str, entity_key: str, window_seconds: int, now: float | None = None
     ) -> list[Observation]:
-        cutoff = float(now if now is not None else now_ts()) - float(window_seconds)
+        reference = float(now if now is not None else now_ts())
+        cutoff = reference - float(window_seconds)
+        upper = reference + FUTURE_SLACK_SECONDS
         with self._lock:
             queue = self._store.get((entity_type, entity_key))
-            return [o for o in queue if o.ts >= cutoff] if queue else []
+            return [o for o in queue if cutoff <= o.ts <= upper] if queue else []
 
     # ------------------------------------------------------------------ prune --
     def prune(self, now: float | None = None) -> int:

@@ -47,6 +47,7 @@ def compute_network_features(
             "packets": 0.0,
             "bytes": 0.0,
             "unique_dst_ports": 0.0,
+            "unique_dst_ports_client": 0.0,
             "unique_dst_ips": 0.0,
             "unique_src_ports": 0.0,
             "unique_src_ips": 0.0,
@@ -57,6 +58,12 @@ def compute_network_features(
 
     dst_ips = {o.dst_ip for o in obs if _is_unicast(o.dst_ip)}
     dst_ports = {o.dst_port for o in obs if o.dst_port}
+    # Destination ports reached from an ephemeral source port only. A server that
+    # answers (DNS on 53, a web server on 443) also touches many destination
+    # ports, but from a well-known source port - that is a reply, not a sweep.
+    client_dst_ports = {
+        o.dst_port for o in obs if o.dst_port and (o.src_port or 0) > 1023
+    }
     src_ips = {o.src_ip for o in obs if _is_unicast(o.src_ip)}
     src_ports = {o.src_port for o in obs if o.src_port}
     connections = {(o.dst_ip, o.dst_port, o.src_port) for o in obs}
@@ -87,6 +94,7 @@ def compute_network_features(
             "bytes_in": float(bytes_recv),
             "unique_dst_ips": float(len(dst_ips)),
             "unique_dst_ports": float(len(dst_ports)),
+            "unique_dst_ports_client": float(len(client_dst_ports)),
             "unique_src_ips": float(len(src_ips)),
             "unique_src_ports": float(len(src_ports)),
             "connections": float(len(connections)),

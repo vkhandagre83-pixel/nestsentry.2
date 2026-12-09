@@ -22,10 +22,43 @@ class InterfaceInfo:
     mac: str
     guid: str = ""
     is_loopback: bool = False
+    # Npcap device path (\\Device\\NPF_{GUID}) - the only name `pcap_open_live`
+    # accepts on Windows. The friendly name ("Ethernet") fails with error 232.
+    network_name: str = ""
 
     def label(self) -> str:
         ips = ", ".join(self.ips) if self.ips else "no-ip"
         return f"{self.name} [{ips}]"
+
+    def device(self) -> str:
+        """Name to pass to libpcap/Npcap."""
+        return self.network_name or self.name
+
+
+# Npcap returns "Error opening adapter: The pipe is being closed. (232)" when
+# the driver is set to AdminOnly=1 and the caller is not an Administrator.
+
+
+def npcap_admin_only() -> bool | None:
+    """Read Npcap's AdminOnly flag from the registry (None = cannot read)."""
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    for path in (r"SOFTWARE\WOW6432Node\Npcap", r"SOFTWARE\Npcap"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+                value, _ = winreg.QueryValueEx(key, "AdminOnly")
+                return bool(value)
+        except OSError:
+            continue
+    return None
+
+
+def is_admin_blocked(message: str) -> bool:
+    """True when the pcap error means the caller needs Administrator rights."""
+    text = (message or "").lower()
+    return str(232) in text or "pipe is being closed" in text
 
 
 def list_interfaces() -> list[InterfaceInfo]:
@@ -43,6 +76,7 @@ def list_interfaces() -> list[InterfaceInfo]:
                     mac=str(getattr(iface, "mac", "") or ""),
                     guid=str(getattr(iface, "guid", "") or ""),
                     is_loopback="loopback" in str(getattr(iface, "name", "")).lower(),
+                    network_name=str(getattr(iface, "network_name", "") or ""),
                 )
             )
     except Exception as exc:  # pragma: no cover
@@ -87,7 +121,12 @@ def resolve_interface(capture_settings: Any) -> InterfaceInfo | None:
 
     if wanted.lower() != "auto":
         for iface in interfaces:
-            if wanted.lower() in {iface.name.lower(), iface.guid.lower()} or wanted.lower() in iface.name.lower():
+            candidates = {
+                iface.name.lower(),
+                iface.guid.lower(),
+                iface.network_name.lower(),
+            }
+            if wanted.lower() in candidates or wanted.lower() in iface.name.lower():
                 return iface
 
     if hint:
@@ -100,10 +139,18 @@ def resolve_interface(capture_settings: Any) -> InterfaceInfo | None:
             if iface.name.lower() == str(name).lower():
                 return iface
 
-    # last resort: pehla non-loopback with an IP
+    # last resort: the first non-loopback adapter with an IP
     for iface in interfaces:
         if iface.ips and not iface.is_loopback:
             return iface
+
+    only_loopback = all(iface.is_loopback for iface in interfaces)
+    if only_loopback:
+        log.warning(
+            "Only the loopback adapter is visible to libpcap. On Windows this usually "
+            "means Npcap is set to AdminOnly=1 and this shell is not elevated, so real "
+            "adapters stay hidden. Start the terminal as Administrator to capture."
+        )
     return interfaces[0]
 
 
@@ -199,19 +246,25 @@ class Sniffer:
             log.error("No capture interface found. Run 'python run_netsentry.py doctor'.")
             return
 
+        device = self.iface.device()
         log.info(
-            "Live capture started: %s | filter=%s | snaplen=%s | buffer=%s",
+            "Live capture started: %s | device=%s | filter=%s | snaplen=%s | buffer=%s",
             self.iface.label(),
+            device,
             self.cfg.bpf_filter,
             getattr(self.cfg, "snaplen", None),
             getattr(self.cfg, "buffer_size", None),
         )
+
+        max_failures = max(1, int(getattr(self.cfg, "max_capture_retries", 5) or 5))
+        failures = 0
         backoff = 1.0
+        last_error = ""
         while not self._stop.is_set():
             sock = None
             try:
                 try:
-                    sock = _open_capture_socket(self.iface.name, self.cfg)
+                    sock = _open_capture_socket(device, self.cfg)
                 except Exception as exc:
                     log.warning("Custom capture socket failed (%s) - using Scapy default", exc)
                     sock = None
@@ -225,7 +278,7 @@ class Sniffer:
                     )
                 else:
                     sniff(
-                        iface=self.iface.name,
+                        iface=device,
                         filter=self.cfg.bpf_filter or None,
                         prn=self._handle,
                         store=False,
@@ -233,6 +286,7 @@ class Sniffer:
                         stop_filter=lambda _pkt: self._stop.is_set(),
                     )
                 backoff = 1.0
+                failures = 0
             except PermissionError as exc:
                 self.health.record_error(f"permission denied: {exc}")
                 log.error(
@@ -242,10 +296,27 @@ class Sniffer:
                 )
                 return
             except OSError as exc:
-                self.health.record_error(str(exc))
-                log.error("Capture OSError: %s", exc)
+                failures += 1
+                last_error = str(exc)
+                self.health.record_error(last_error)
+                if is_admin_blocked(last_error):
+                    # Retrying cannot help: the process needs Administrator rights.
+                    self.health.record_error(
+                        "Npcap AdminOnly=1 - capture needs an Administrator shell"
+                    )
+                    log.error(
+                        "Capture needs Administrator rights. Npcap is set to AdminOnly=1, so "
+                        "libpcap shows only the loopback adapter to a normal user and every "
+                        "open fails with error 232. Start the terminal as Administrator and "
+                        "run again. The API, dashboard, replay and evaluate commands still "
+                        "work without it."
+                    )
+                    return
+                log.error("Capture OSError: %s", last_error)
             except Exception as exc:  # pragma: no cover
-                self.health.record_error(str(exc))
+                failures += 1
+                last_error = str(exc)
+                self.health.record_error(last_error)
                 log.exception("Capture loop error: %s", exc)
             finally:
                 if sock is not None:
@@ -256,6 +327,15 @@ class Sniffer:
 
             if self._stop.is_set():
                 break
+            if failures >= max_failures:
+                log.error(
+                    "Capture stopped after %d failed attempts on %s (last error: %s). "
+                    "Run 'python run_netsentry.py doctor' and check config/capture.yaml.",
+                    failures,
+                    device,
+                    last_error,
+                )
+                return
             log.warning("Capture loop stopped, retrying in %.0fs", backoff)
             time.sleep(backoff)
             backoff = min(backoff * 2, 30.0)

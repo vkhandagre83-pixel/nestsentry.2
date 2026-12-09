@@ -43,8 +43,10 @@ rules:
     cooldown_seconds: 45
     tags: [reconnaissance, port_scan, udp]
     conditions:
-      - { feature: unique_dst_ports, op: ">=", value: 15 }
-      - { feature: udp_packets,      op: ">=", value: 15 }
+      # Ports reached from an ephemeral source port only: a DNS server that
+      # answers many clients (source port 53) is a reply pattern, not a sweep.
+      - { feature: unique_dst_ports_client, op: ">=", value: 15 }
+      - { feature: udp_packets,             op: ">=", value: 15 }
     description: "UDP sweep like nmap -sU - many UDP ports from one source."
     mitigation_hint: "Close unused UDP ports; rate-limit the source."
 

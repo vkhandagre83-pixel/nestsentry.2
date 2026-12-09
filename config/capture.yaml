@@ -7,8 +7,10 @@
 interface: auto
 ip_hint: 192.168.56.1      # VirtualBox host-only (Kali lab) - this host's IP
 fallback_interface_names:
+  - "Ethernet"
   - "Ethernet 3"
   - "WiFi"
+  - "Wi-Fi"
 
 promiscuous: true
 # BPF filter. This syntax is valid on Windows/Npcap.
@@ -33,6 +35,10 @@ max_metadata_string: 256    # qname / SNI / Host header truncation
 flow_idle_timeout_seconds: 30
 flow_max_duration_seconds: 300
 max_flows_in_memory: 50000
+
+# How many failed opens in a row before the capture loop gives up and logs one
+# clear error. 5 keeps a short driver hiccup recoverable without spamming the log.
+max_capture_retries: 5
 
 # ---- offline replay ----
 replay:

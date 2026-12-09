@@ -62,6 +62,18 @@ def test_window_filtering_excludes_old_events() -> None:
     assert recent.event_count == 1
 
 
+def test_window_ignores_far_future_timestamps() -> None:
+    """A backwards clock jump must not inflate the window (flood false positives)."""
+    engine = FeatureEngine(max_window_seconds=600)
+    now = time.time()
+    engine.ingest(make_obs(now, dport=22))
+    engine.ingest(make_obs(now + 3600, dport=80))  # captured with a clock 1h ahead
+
+    snapshot = engine.snapshot("source_ip", "192.168.56.50", 10, now=now)
+    assert snapshot.event_count == 1
+    assert snapshot.features["unique_dst_ports"] == 1.0
+
+
 def test_process_entity_created_when_pid_present() -> None:
     engine = FeatureEngine()
     engine.ingest(make_obs(time.time(), pid=4242))
