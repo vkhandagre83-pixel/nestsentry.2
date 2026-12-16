@@ -76,8 +76,23 @@ _THEME_CSS = """
     mask-image: radial-gradient(circle at 50% 0%, black, transparent 78%);
   }
   header[data-testid="stHeader"] {background: transparent;}
-  #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stAppDeployButton"],
-  [data-testid="stDecoration"] {display: none !important;}
+  /* Keep the toolbar: it holds the "Expand sidebar" button that opens the page
+     menu when the browser window is narrow. Hide only the deploy/menu items. */
+  #MainMenu, footer, [data-testid="stAppDeployButton"],
+  [data-testid="stDecoration"], [data-testid="stToolbarActions"] {display: none !important;}
+  /* Always show a clear button to open the page menu. */
+  [data-testid="stExpandSidebarButton"],
+  [data-testid="stExpandSidebarButton"] button {
+    display: inline-flex !important; visibility: visible !important; opacity: 1 !important;
+    width: 2.3rem; height: 2.3rem; margin: 0.55rem 0 0 0.6rem;
+    align-items: center; justify-content: center; border-radius: 10px;
+    background: rgba(109, 124, 255, 0.18); border: 1px solid var(--ns-border);
+    color: #c3cdea !important;
+  }
+  [data-testid="stExpandSidebarButton"] button:hover {
+    background: rgba(109, 124, 255, 0.32); color: #ffffff !important;
+  }
+  [data-testid="stExpandSidebarButton"] svg {fill: #c3cdea !important;}
   [data-testid="stSidebarHeader"] {padding-bottom: 0.25rem;}
   .block-container {
     padding-top: 2.4rem; padding-bottom: 3.4rem; max-width: 1480px; z-index: 1;
@@ -288,8 +303,40 @@ _THEME_CSS = """
   .ns-table .mono {font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.8rem;
     color: #a9b6ff; white-space: nowrap;}
   .ns-table .muted {color: var(--ns-muted);}
+
+  /* ------------------------------------------------------------- page nav -- */
+  .ns-nav {display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 2px;}
+  .ns-nav a {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px;
+    border-radius: 999px; border: 1px solid var(--ns-border);
+    background: rgba(9, 15, 28, 0.66); color: #d5deff !important;
+    text-decoration: none !important; font-size: 0.82rem; font-weight: 550;
+    white-space: nowrap;
+  }
+  .ns-nav a:hover {border-color: rgba(109, 124, 255, 0.6); background: rgba(109, 124, 255, 0.2); color: #ffffff !important;}
 </style>
 """
+
+
+# Top page menu. It is always visible, also when the browser window is narrow
+# and Streamlit hides the sidebar.
+_NAV_ITEMS = (
+    ("🛡️", "Live overview", "/"),
+    ("🚨", "Alerts", "/alerts"),
+    ("🧭", "Flow explorer", "/flows"),
+    ("🔮", "Forecasts", "/forecasts"),
+    ("📡", "Live events", "/live-events"),
+    ("🧠", "Processes", "/processes"),
+    ("🩺", "System health", "/system-health"),
+    ("🛠️", "Response actions", "/actions"),
+)
+
+
+def _nav_markup() -> str:
+    links = "".join(
+        f'<a href="{href}" target="_self">{icon} {label}</a>' for icon, label, href in _NAV_ITEMS
+    )
+    return f'<nav class="ns-nav" aria-label="Pages">{links}</nav>'
 
 
 def page_setup(title: str, icon: str = "🛡️", subtitle: str | None = None, eyebrow: str = "NetSentry") -> None:
@@ -313,6 +360,7 @@ def page_setup(title: str, icon: str = "🛡️", subtitle: str | None = None, e
         """,
         unsafe_allow_html=True,
     )
+    st.markdown(_nav_markup(), unsafe_allow_html=True)
 
 
 def section(title: str, note: str = "") -> None:
