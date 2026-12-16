@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import streamlit as st
@@ -21,6 +22,17 @@ components.page_setup(
     "The newest flows as they are written to the database - filter, inspect, export",
 )
 components.sidebar_footer()
+
+# Live clock in India Standard Time (UTC+5:30, no daylight saving). It refreshes
+# together with the page (every 3s while auto refresh is on).
+_IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+_now_ist = datetime.now(_IST)
+st.markdown(
+    '<div class="ns-nav"><span class="ns-pill">🕒 Live time (India, IST) '
+    f'<strong style="margin-left:6px;color:#ffffff">{_now_ist.strftime("%d %b %Y · %H:%M:%S")} IST</strong>'
+    "</span></div>",
+    unsafe_allow_html=True,
+)
 
 with components.panel("Filters", "narrow the stream before you read it"):
     top = st.columns([2, 2, 1, 1])
@@ -55,7 +67,10 @@ if components.api_guard(payload):
     )
     st.write("")
 
-    with components.panel("Recent flows", f"{payload.get('count', 0)} flow(s) · newest first"):
+    with components.panel(
+        "Recent flows",
+        f"{payload.get('count', 0)} flow(s) · newest first · updated {datetime.now(_IST).strftime('%H:%M:%S')} IST",
+    ):
         if frame.empty:
             components.empty_state(
                 "No flows found. Is live capture running? Start `python run_netsentry.py run` "

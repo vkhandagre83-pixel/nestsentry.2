@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 import httpx
 
 DEFAULT_BASE = os.getenv("NETSENTRY_API_BASE_URL", "http://127.0.0.1:8000")
-TIMEOUT = 4.0
+# The runtime writes to SQLite in batches, so a large query can take 1-3s.
+# 15s plus one retry avoids a false "API unreachable" message under load.
+TIMEOUT = 15.0
+RETRIES = 1
 
 
 def api_base() -> str:
@@ -23,45 +27,65 @@ def _headers() -> dict[str, str]:
 
 def get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     url = f"{api_base()}{path}"
-    try:
-        response = httpx.get(url, params=params, timeout=TIMEOUT, headers=_headers())
-        response.raise_for_status()
-        data = response.json()
-        return data if isinstance(data, dict) else {"data": data}
-    except httpx.HTTPStatusError as exc:
-        return {"error": f"HTTP {exc.response.status_code}", "detail": exc.response.text[:300]}
-    except httpx.HTTPError as exc:
-        return {"error": "api_unreachable", "detail": str(exc)}
-    except ValueError:
-        return {"error": "invalid_json"}
+    last_detail = ""
+    for attempt in range(RETRIES + 1):
+        try:
+            response = httpx.get(url, params=params, timeout=TIMEOUT, headers=_headers())
+            response.raise_for_status()
+            data = response.json()
+            return data if isinstance(data, dict) else {"data": data}
+        except httpx.HTTPStatusError as exc:
+            return {"error": f"HTTP {exc.response.status_code}", "detail": exc.response.text[:300]}
+        except httpx.HTTPError as exc:
+            last_detail = str(exc)
+            if attempt < RETRIES:
+                time.sleep(0.5)
+                continue
+        except ValueError:
+            return {"error": "invalid_json"}
+    return {"error": "api_unreachable", "detail": last_detail}
 
 
 def post(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     url = f"{api_base()}{path}"
-    try:
-        response = httpx.post(url, params=params, timeout=TIMEOUT, headers=_headers())
-        response.raise_for_status()
-        return response.json()
-    except Exception as exc:  # pragma: no cover - dashboard side
-        return {"error": str(exc)}
+    last_exc: Exception | None = None
+    for attempt in range(RETRIES + 1):
+        try:
+            response = httpx.post(url, params=params, timeout=TIMEOUT, headers=_headers())
+            response.raise_for_status()
+            return response.json()
+        except httpx.HTTPError as exc:  # pragma: no cover - dashboard side
+            last_exc = exc
+            if attempt < RETRIES:
+                time.sleep(0.5)
+                continue
+        except Exception as exc:  # pragma: no cover - dashboard side
+            return {"error": str(exc)}
+    return {"error": str(last_exc)}
 
 
 def post_json(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     url = f"{api_base()}{path}"
-    try:
-        response = httpx.post(url, json=payload or {}, timeout=TIMEOUT, headers=_headers())
-        response.raise_for_status()
-        data = response.json()
-        return data if isinstance(data, dict) else {"data": data}
-    except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:300]
+    last_detail = ""
+    for attempt in range(RETRIES + 1):
         try:
-            detail = exc.response.json().get("detail", detail)
-        except ValueError:
-            pass
-        return {"error": f"HTTP {exc.response.status_code}", "detail": detail}
-    except httpx.HTTPError as exc:
-        return {"error": "api_unreachable", "detail": str(exc)}
+            response = httpx.post(url, json=payload or {}, timeout=TIMEOUT, headers=_headers())
+            response.raise_for_status()
+            data = response.json()
+            return data if isinstance(data, dict) else {"data": data}
+        except httpx.HTTPStatusError as exc:
+            detail = exc.response.text[:300]
+            try:
+                detail = exc.response.json().get("detail", detail)
+            except ValueError:
+                pass
+            return {"error": f"HTTP {exc.response.status_code}", "detail": detail}
+        except httpx.HTTPError as exc:
+            last_detail = str(exc)
+            if attempt < RETRIES:
+                time.sleep(0.5)
+                continue
+    return {"error": "api_unreachable", "detail": last_detail}
 
 
 def is_online() -> bool:
