@@ -81,44 +81,70 @@ Evidence for the verification claims below is checked in under [`docs/evidence/`
 
 ---
 
-## 2. Quick start (Windows, this machine)
+## 2. Quick start (any Windows, Linux or macOS computer)
+
+### 2a. One-command start
+
+You need only **Python 3.10 or newer** (and the capture driver below).
 
 ```bash
-# 1. environment
-python -m venv .venv
-.venv/Scripts/python -m pip install -r requirements.txt
-.venv/Scripts/python -m pip install -e ".[dev]"   # dev extras: ruff
-
-# 2. verify capture is possible (Npcap, interface, permissions)
-.venv/Scripts/python run_netsentry.py doctor
-
-# 3. see which adapters are available
-.venv/Scripts/python run_netsentry.py interfaces
-
-# 4. run: capture + detection + API
-.venv/Scripts/python run_netsentry.py run
+python install.py     # creates .venv, installs packages, creates .env, runs doctor
+python start.py       # starts capture + detection + API + dashboard
 ```
 
-Then in a **second terminal**:
-
-```bash
-.venv/Scripts/python -m streamlit run src/netsentry/dashboard/app.py
-```
+`start.py` opens the dashboard for you and asks for Administrator rights
+(Windows) when live capture needs them. Stop it with `Ctrl+C`.
 
 * API + interactive docs → <http://127.0.0.1:8000/docs>
-* Dashboard → <http://localhost:8501> (Streamlit prints the exact URL)
+* Dashboard → <http://127.0.0.1:8501>
+
+| System | Capture driver | Note |
+|---|---|---|
+| Windows | **Npcap** (install with "Install Npcap in WinPcap API-compatible Mode") | If Npcap uses `AdminOnly=1`, NetSentry asks for Administrator rights through the Windows prompt |
+| Linux | `libpcap` (`sudo apt install libpcap0.8`) | Start with `sudo python start.py` for process attribution |
+| macOS | `libpcap` (already installed) | Start with `sudo python start.py` for process attribution |
+
+**Adapter selection is automatic.** NetSentry picks the adapter that carries the
+default route (the real network) and skips loopback, Hyper-V/vEthernet, Docker,
+VirtualBox, VPN and Bluetooth adapters. The lab IP `192.168.56.1` in
+`config/capture.yaml` is only a hint and is ignored on a computer that does not
+have it. To force one adapter, set `interface` in `config/capture.yaml` or
+`NETSENTRY_INTERFACE=<name>` (see `python run_netsentry.py interfaces`).
+
+### 2b. Manual steps (the same thing, one by one)
+
+```bash
+python install.py                 # or: make install
+.venv/bin/python start.py         # Linux/macOS   (Windows: .venv/Scripts/python start.py)
+```
+
+Or start the two parts separately:
+
+```bash
+# runtime: capture + detection + API (Windows: .venv/Scripts/python.exe)
+.venv/bin/python run_netsentry.py doctor
+.venv/bin/python run_netsentry.py interfaces      # see which adapters are available
+.venv/bin/python run_netsentry.py run
+
+# second terminal: dashboard
+.venv/bin/python -m streamlit run src/netsentry/dashboard/app.py
+```
 
 Other commands:
 
 ```bash
-.venv/Scripts/python run_netsentry.py rules              # loaded rules
-.venv/Scripts/python run_netsentry.py init-db            # schema only
-.venv/Scripts/python run_netsentry.py api                # API only (DB read)
-.venv/Scripts/python run_netsentry.py replay --pcap data/attack_runs/kali_sim_scan.pcap
-.venv/Scripts/python autopush.py                         # auto commit + push on every change
-.venv/Scripts/python -m pytest                           # 115 tests
-.venv/Scripts/python -m ruff check src tests             # lint (dev extras)
+.venv/bin/python run_netsentry.py rules              # loaded rules
+.venv/bin/python run_netsentry.py init-db            # schema only
+.venv/bin/python run_netsentry.py api                # API only (DB read)
+.venv/bin/python run_netsentry.py replay --pcap data/attack_runs/kali_sim_scan.pcap
+.venv/bin/python -m pytest                           # 115 tests
+.venv/bin/python -m ruff check src tests             # lint (dev extras)
 ```
+
+On Windows use `.venv/Scripts/python.exe` instead of `.venv/bin/python`.
+On a fresh clone the trained models (`models/*.joblib`, gitignored) are absent;
+the runtime still runs (rules + anomaly model train at runtime). To enable the
+forecast models, run the training steps in section 2c/2d.
 
 Replay shifts old pcap timestamps **to the present** (`capture.yaml → replay.retime: true`),
 otherwise the 10s/30s/60s detection windows stay empty and no alert is raised.

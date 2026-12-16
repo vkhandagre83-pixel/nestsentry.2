@@ -110,8 +110,75 @@ def _iface_addresses(iface) -> list[str]:
     return cleaned
 
 
+# Adapter name markers for software/virtual adapters. They are skipped when
+# NetSentry picks the main adapter on a normal laptop or desktop.
+_VIRTUAL_ADAPTER_MARKERS = (
+    "loopback",
+    "vethernet",
+    "hyper-v",
+    "virtualbox",
+    "vmware",
+    "docker",
+    "veth",
+    "virbr",
+    "br-",
+    "bluetooth",
+    "tailscale",
+    "zerotier",
+    "teredo",
+    "isatap",
+    "pseudo",
+    "tunnel",
+    "npcap loopback",
+    "wapd",
+)
+
+
+def _is_virtual(iface: InterfaceInfo) -> bool:
+    text = f"{iface.name} {iface.description}".lower()
+    return any(marker in text for marker in _VIRTUAL_ADAPTER_MARKERS)
+
+
+def _usable_ipv4(iface: InterfaceInfo) -> bool:
+    """True when the adapter has a real IPv4 address (not link-local/loopback)."""
+    for ip in iface.ips:
+        if ":" in ip or ip.startswith("127.") or ip.startswith("169.254."):
+            continue
+        return True
+    return False
+
+
+def _default_route_ip() -> str:
+    """Local IP of the adapter that carries the default route ("" when unknown)."""
+    try:
+        import logging as _logging
+
+        from scapy.all import conf
+
+        # Scapy logs a warning when no default route exists (for example in a
+        # non-elevated Windows shell where Npcap hides every real adapter).
+        scapy_log = _logging.getLogger("scapy.runtime")
+        previous_level = scapy_log.level
+        scapy_log.setLevel(_logging.ERROR)
+        try:
+            _iface, src, _gateway = conf.route.route("0.0.0.0")
+        finally:
+            scapy_log.setLevel(previous_level)
+        src = str(src or "").strip()
+        if not src or src in {"0.0.0.0", "::"}:
+            return ""
+        return src
+    except Exception:  # pragma: no cover - platform/route table specific
+        return ""
+
+
 def resolve_interface(capture_settings: Any) -> InterfaceInfo | None:
-    """ip_hint -> best interface. Falls back to the name when unconfirmed."""
+    """Pick the capture adapter. Works on the lab host and on any laptop.
+
+    Order: explicit name -> ip_hint (lab only) -> fallback names -> adapter with
+    the default route -> first real (non-virtual) adapter with an IPv4 address
+    -> first non-loopback adapter with an IP -> first non-loopback adapter.
+    """
     interfaces = list_interfaces()
     if not interfaces:
         return None
@@ -139,9 +206,28 @@ def resolve_interface(capture_settings: Any) -> InterfaceInfo | None:
             if iface.name.lower() == str(name).lower():
                 return iface
 
-    # last resort: the first non-loopback adapter with an IP
+    # Any laptop/desktop: the adapter that carries the default route is the
+    # one with the real network traffic.
+    default_ip = _default_route_ip()
+    if default_ip:
+        for iface in interfaces:
+            if default_ip in iface.ips:
+                return iface
+
+    # Then the first real adapter with an IPv4 address (skip loopback, VPN,
+    # Hyper-V, Docker, VirtualBox and other virtual adapters).
+    for iface in interfaces:
+        if not iface.is_loopback and not _is_virtual(iface) and _usable_ipv4(iface):
+            return iface
+
+    # Then any non-loopback adapter with an IP.
     for iface in interfaces:
         if iface.ips and not iface.is_loopback:
+            return iface
+
+    # Then any non-loopback adapter (even without an IP).
+    for iface in interfaces:
+        if not iface.is_loopback:
             return iface
 
     only_loopback = all(iface.is_loopback for iface in interfaces)

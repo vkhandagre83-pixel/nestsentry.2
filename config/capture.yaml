@@ -2,15 +2,25 @@
 # NetSentry - packet capture settings
 # =============================================================================
 
-# interface: "auto" -> the right adapter is found from ip_hint
-# you can also give a name manually, e.g. "Ethernet 3", or Npcap's \Device\NPF_{GUID}
+# interface: "auto" -> NetSentry picks the adapter itself. On any laptop or
+# desktop it uses the adapter that carries the default route (the real network).
+# It skips loopback, Hyper-V/vEthernet, Docker, VirtualBox and VPN adapters.
+# You can also give a name manually, e.g. "Ethernet 3" or "Wi-Fi", or Npcap's
+# \Device\NPF_{GUID}.
 interface: auto
+# Optional lab hint: used only when this IP exists on a local adapter.
+# On a different computer it is ignored and the default-route rule is used.
 ip_hint: 192.168.56.1      # VirtualBox host-only (Kali lab) - this host's IP
+# Tried before the default-route rule. Extra names cover other systems.
 fallback_interface_names:
   - "Ethernet"
   - "Ethernet 3"
   - "WiFi"
   - "Wi-Fi"
+  - "WLAN"
+  - "eth0"
+  - "en0"
+  - "wlan0"
 
 promiscuous: true
 # BPF filter. This syntax is valid on Windows/Npcap.

@@ -9,9 +9,11 @@ else
 	VPY := $(VENV)/bin/python
 endif
 
-.PHONY: help venv install doctor init-db run api dashboard replay evaluate test lint sync watch clean
+.PHONY: help setup venv install doctor init-db run start api dashboard replay evaluate test lint sync watch clean
 
 help:
+	@echo "make setup      - one-command setup for any computer (install.py)"
+	@echo "make start      - runtime + API + dashboard in one command"
 	@echo "make venv       - create the virtual environment"
 	@echo "make install    - dependencies + editable install"
 	@echo "make doctor     - environment / Npcap / interface check"
@@ -26,6 +28,12 @@ help:
 	@echo "make sync       - commit + push (make sync M=\"message\")"
 	@echo "make watch      - auto commit + push on every change"
 	@echo "make clean      - remove runtime artefacts"
+
+setup:
+	$(PY) install.py
+
+start:
+	$(VPY) start.py
 
 venv:
 	$(PY) -m venv $(VENV)
