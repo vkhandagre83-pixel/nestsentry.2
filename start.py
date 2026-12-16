@@ -59,9 +59,10 @@ def _relaunch_elevated(argv: list[str]) -> bool:
         import ctypes
 
         script = Path(__file__).resolve()
-        params = subprocess.list2cmdline([str(Path(sys.executable).resolve()), str(script), *argv])
+        # lpFile is the interpreter; the parameters are only "script + args".
+        params = subprocess.list2cmdline([str(script), *argv])
         rc = ctypes.windll.shell32.ShellExecuteW(
-            None, "runas", sys.executable, params, str(ROOT), 1
+            None, "runas", str(Path(sys.executable).resolve()), params, str(ROOT), 1
         )
         return int(rc) > 32
     except Exception as exc:
