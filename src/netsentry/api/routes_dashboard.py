@@ -9,6 +9,7 @@ from ..host.resource_collector import ResourceCollector
 from ..storage.alert_repository import AlertRepository
 from ..storage.event_repository import EventRepository
 from ..utils import iso_from_ts, now_ts
+from .routes_health import live_snapshot
 
 router = APIRouter()
 TAG = "dashboard"
@@ -40,4 +41,11 @@ def overview(request: Request, minutes: int = Query(15, ge=1, le=240)) -> dict:
         payload["queue"] = state.queue.stats()
         payload["features"] = state.features.stats()
         payload["detection"] = state.detection.status()
+    else:
+        # API-only process: show live capture counters from the runtime's last
+        # health snapshot instead of empty values.
+        live = live_snapshot()
+        if live:
+            payload["capture"] = live["capture"]
+            payload["queue"] = live["queue"]
     return payload

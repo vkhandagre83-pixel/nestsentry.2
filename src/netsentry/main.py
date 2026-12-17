@@ -155,6 +155,7 @@ class NetSentryRuntime:
         self._threads: list[threading.Thread] = []
         self._api_server = None
         self._api_thread: threading.Thread | None = None
+        self._api_process: subprocess.Popen | None = None
         self._last_maintenance = 0.0
         self.started_at = now_ts()
 
@@ -201,6 +202,12 @@ class NetSentryRuntime:
 
         if self._api_server is not None:
             self._api_server.should_exit = True
+        if self._api_process is not None and self._api_process.poll() is None:
+            self._api_process.terminate()
+            try:
+                self._api_process.wait(timeout=5)
+            except Exception:
+                self._api_process.kill()
 
         for thread in self._threads:
             thread.join(timeout=5.0)
@@ -236,21 +243,42 @@ class NetSentryRuntime:
 
     # ---------------------------------------------------------------- api ---
     def _start_api(self) -> None:
-        import uvicorn
+        """Start the REST API in its own process.
 
-        app = create_app(self.settings, self.state)
-        config = uvicorn.Config(
-            app,
-            host=self.settings.api.host,
-            port=self.settings.api.port,
-            log_level="warning",
-            access_log=False,
-        )
-        self._api_server = uvicorn.Server(config)
-        self._api_thread = threading.Thread(
-            target=self._api_server.run, name="netsentry-api", daemon=True
-        )
-        self._api_thread.start()
+        The capture + detection pipeline is CPU heavy on a busy LAN. When the API
+        ran as a thread in this same Python process it waited behind capture for
+        the GIL, so the dashboard timed out. A separate process reads the same
+        SQLite database (WAL) and answers immediately; the capture health snapshot
+        written by `_health_loop` keeps the live counters visible in API-only mode.
+        """
+        entry = Path(self.settings.project_root) / "run_netsentry.py"
+        env = os.environ.copy()
+        env["NETSENTRY_PARENT_PID"] = str(os.getpid())
+        env["NETSENTRY_API_HOST"] = str(self.settings.api.host)
+        env["NETSENTRY_API_PORT"] = str(self.settings.api.port)
+        try:
+            self._api_process = subprocess.Popen(
+                [sys.executable, str(entry), "api"],
+                cwd=str(self.settings.project_root),
+                env=env,
+            )
+        except Exception as exc:  # pragma: no cover - fallback keeps the old behaviour
+            self.log.warning("Separate API process failed (%s) - using in-process API", exc)
+            import uvicorn
+
+            app = create_app(self.settings, self.state)
+            config = uvicorn.Config(
+                app,
+                host=self.settings.api.host,
+                port=self.settings.api.port,
+                log_level="warning",
+                access_log=False,
+            )
+            self._api_server = uvicorn.Server(config)
+            self._api_thread = threading.Thread(
+                target=self._api_server.run, name="netsentry-api", daemon=True
+            )
+            self._api_thread.start()
         self.log.info("API: http://%s:%s/docs", self.settings.api.host, self.settings.api.port)
 
     # ------------------------------------------------------------- pipeline --
@@ -285,7 +313,11 @@ class NetSentryRuntime:
         if record is None:
             return
 
-        if record.process_pid is None:
+        # LAN multicast/broadcast between two remote hosts (direction "other") can
+        # never belong to a local process. Looking it up caused a psutil
+        # net_connections() refresh storm on busy networks (~6 calls/s) and burned
+        # the CPU that the API and detection need. Local traffic is still looked up.
+        if record.process_pid is None and record.direction != "other":
             pid, name = self.sockets.lookup_or_refresh(
                 record.src_ip,
                 record.src_port,
@@ -351,6 +383,9 @@ class NetSentryRuntime:
             flow.src_ip, flow.src_port, flow.dst_ip, flow.dst_port, flow.protocol
         )
         hits = self._pid_hits.pop(key, 0)
+        if flow.direction == "other":
+            # Remote-to-remote (LAN multicast/broadcast): no local process owns it.
+            return
 
         if flow.process_pid is None:
             pid, name = self.sockets.lookup(
@@ -702,6 +737,31 @@ def run_doctor(settings: Settings | None = None) -> int:
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
+def _watch_parent_process() -> None:
+    """Exit the read-only API when the capture runtime that started it is gone.
+
+    The runtime sets NETSENTRY_PARENT_PID when it spawns `api`. Without this, a
+    crashed or force-killed runtime would leave an orphan API holding the port.
+    """
+    raw = os.environ.get("NETSENTRY_PARENT_PID", "").strip()
+    if not raw.isdigit():
+        return
+    parent_pid = int(raw)
+
+    def _watch() -> None:
+        import psutil
+
+        while True:
+            time.sleep(2.0)
+            try:
+                if not psutil.pid_exists(parent_pid):
+                    os._exit(0)
+            except Exception:
+                return
+
+    threading.Thread(target=_watch, name="netsentry-api-parent-watch", daemon=True).start()
+
+
 def is_admin() -> bool:
     """True when this process can open Npcap adapters."""
     if platform.system() == "Windows":
@@ -843,6 +903,7 @@ def main(argv: list[str] | None = None) -> int:
 
         setup_logging(settings.paths.log_file)
         init_db(settings.paths.database)
+        _watch_parent_process()
         app = create_app(settings, state=None)
         uvicorn.run(app, host=settings.api.host, port=settings.api.port, log_level="info")
         return 0
